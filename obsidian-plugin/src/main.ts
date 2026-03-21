@@ -1,4 +1,5 @@
-import { App, ItemView, Plugin, WorkspaceLeaf, Notice, TFile } from "obsidian";
+import { App, FileSystemAdapter, ItemView, Plugin, WorkspaceLeaf, Notice, TFile } from "obsidian";
+import { ChildProcess, spawn } from "child_process";
 
 // ---------------------------------------------------------------------------
 // Interfaces
@@ -28,6 +29,8 @@ const VIEW_TYPE = "link-ingest-view";
 const INBOX_PATH = "System/Link Inbox.md";
 const STATUS_PATH = "System/.link-ingest-status.json";
 const INBOX_FRONTMATTER = "---\npurpose: link-ingest inbox\n---\n";
+const WATCHER_SCRIPT = "C:\\Users\\tim\\OneDrive\\Documents\\Projects\\obsidian-link-ingest\\watcher\\watcher.js";
+const NODE_PATH = "C:\\Program Files\\nodejs\\node.exe";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -286,6 +289,8 @@ class LinkIngestView extends ItemView {
 // ---------------------------------------------------------------------------
 
 export default class LinkIngestPlugin extends Plugin {
+  private watcherProcess: ChildProcess | null = null;
+
   async onload(): Promise<void> {
     this.registerView(VIEW_TYPE, (leaf) => new LinkIngestView(leaf));
 
@@ -302,10 +307,39 @@ export default class LinkIngestPlugin extends Plugin {
         this.activateView();
       },
     });
+
+    // Start the file watcher
+    this.startWatcher();
   }
 
   onunload(): void {
+    this.stopWatcher();
     this.app.workspace.detachLeavesOfType(VIEW_TYPE);
+  }
+
+  private startWatcher(): void {
+    try {
+      this.watcherProcess = spawn(NODE_PATH, [WATCHER_SCRIPT], {
+        stdio: "ignore",
+        detached: true,
+      });
+      this.watcherProcess.unref();
+      console.log(`[link-ingest] Watcher started (PID ${this.watcherProcess.pid})`);
+    } catch (err) {
+      console.error("[link-ingest] Failed to start watcher:", err);
+    }
+  }
+
+  private stopWatcher(): void {
+    if (this.watcherProcess?.pid) {
+      try {
+        process.kill(this.watcherProcess.pid);
+        console.log("[link-ingest] Watcher stopped");
+      } catch {
+        // Already exited
+      }
+      this.watcherProcess = null;
+    }
   }
 
   private async activateView(): Promise<void> {
