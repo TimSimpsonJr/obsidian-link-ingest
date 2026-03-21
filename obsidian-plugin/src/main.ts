@@ -43,7 +43,7 @@ function extractUrl(line: string): string | null {
   if (!trimmed || trimmed === "---") return null;
 
   // Strip ::hint suffix before parsing
-  const withoutHint = trimmed.replace(/::[\w-]+$/, "").trim();
+  const withoutHint = trimmed.replace(/\s+::(?:auto|research|claude-setup)\s*$/, "").trim();
 
   // Markdown link: [text](url)
   const mdMatch = withoutHint.match(/\[.*?\]\((.*?)\)/);
@@ -71,18 +71,9 @@ function validateUrls(text: string): { valid: string[]; invalid: string[] } {
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
-    try {
-      // Strip ::hint for validation only — we keep the original line
-      const urlPart = line.replace(/::[\w-]+$/, "").trim();
-      const mdMatch = urlPart.match(/\[.*?\]\((.*?)\)/);
-      const candidate = mdMatch ? mdMatch[1] : urlPart;
-      const parsed = new URL(candidate);
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        valid.push(line);
-      } else {
-        invalid.push(line);
-      }
-    } catch {
+    if (extractUrl(line) !== null) {
+      valid.push(line);
+    } else {
       invalid.push(line);
     }
   }
@@ -200,7 +191,7 @@ class LinkIngestView extends ItemView {
 
     // Build lines to append, skipping duplicates
     const classification = this.selectEl.value;
-    const suffix = classification === "auto" ? "" : `::${classification}`;
+    const suffix = classification === "auto" ? "" : ` ::${classification}`;
     const linesToAppend: string[] = [];
     let dupCount = 0;
 
@@ -226,9 +217,7 @@ class LinkIngestView extends ItemView {
 
     // Append to inbox
     if (inboxFile instanceof TFile) {
-      const current = await vault.read(inboxFile);
-      const separator = current.endsWith("\n") ? "" : "\n";
-      await vault.modify(inboxFile, current + separator + linesToAppend.join("\n") + "\n");
+      await vault.append(inboxFile, "\n" + linesToAppend.join("\n") + "\n");
     }
 
     new Notice(`${linesToAppend.length} URL(s) added to Link Inbox.`);
