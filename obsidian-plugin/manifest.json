@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-link-ingest",
+  "name": "Link Ingest",
+  "version": "0.1.0",
+  "minAppVersion": "0.15.0",
+  "description": "Sidebar panel for submitting links to the Claude Code link-ingest pipeline.",
+  "author": "Tim Simpson",
+  "isDesktopOnly": false
+}

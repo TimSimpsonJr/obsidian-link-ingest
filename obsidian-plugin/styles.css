@@ -1,0 +1,68 @@
+.link-ingest-container {
+  padding: 10px;
+}
+
+.link-ingest-container textarea {
+  width: 100%;
+  min-height: 80px;
+  margin-bottom: 8px;
+  resize: vertical;
+}
+
+.link-ingest-container select {
+  width: 100%;
+  margin-bottom: 8px;
+}
+
+.link-ingest-container button {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.link-ingest-status {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 8px;
+}
+
+.link-ingest-status-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 0.85em;
+}
+
+.link-ingest-status-item.processing {
+  color: var(--text-accent);
+}
+
+.link-ingest-status-item.completed {
+  color: var(--text-success);
+}
+
+.link-ingest-status-item.failed {
+  color: var(--text-error);
+}
+
+.link-ingest-current {
+  padding: 6px 0;
+  font-size: 0.85em;
+  color: var(--text-accent);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.link-ingest-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--text-accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: link-ingest-spin 0.8s linear infinite;
+}
+
+@keyframes link-ingest-spin {
+  to { transform: rotate(360deg); }
+}

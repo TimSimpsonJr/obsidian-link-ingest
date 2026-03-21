@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(*)",
+      "Glob(*)",
+      "Grep(*)",
+      "Write(*)",
+      "Edit(*)",
+      "WebSearch(*)",
+      "WebFetch(*)",
+      "Bash(python:*)",
+      "Bash(\"C:/Users/tim/AppData/Local/Programs/Python/Python312/python.exe\":*)",
+      "Bash(/c/Users/tim/AppData/Local/Programs/Python/Python312/python.exe:*)",
+      "Bash(docker compose:*)",
+      "Bash(docker:*)",
+      "Bash(ollama:*)",
+      "Bash(curl:*)",
+      "Bash(node:*)",
+      "Bash(ls:*)",
+      "Bash(cat:*)",
+      "Bash(mkdir:*)",
+      "Bash(git status:*)",
+      "Bash(git log:*)",
+      "Bash(git diff:*)",
+      "Agent(*)",
+      "Skill(*)",
+      "mcp__*"
+    ]
+  }
+}

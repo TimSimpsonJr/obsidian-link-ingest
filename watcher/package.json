@@ -1,0 +1,12 @@
+{
+  "name": "link-ingest-watcher",
+  "version": "0.1.0",
+  "description": "File watcher that detects new links in Obsidian inbox and invokes Claude Code",
+  "main": "watcher.js",
+  "scripts": {
+    "start": "node watcher.js"
+  },
+  "dependencies": {
+    "node-notifier": "^10.0.0"
+  }
+}

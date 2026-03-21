@@ -1,0 +1,11 @@
+{
+  "name": "link-ingest",
+  "description": "Autonomous link ingestion pipeline. Fetches, classifies, and routes links through research-workflow or Claude Code setup analysis.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Tim Simpson"
+  },
+  "repository": "https://github.com/TimSimpsonJr/obsidian-link-ingest",
+  "license": "MIT",
+  "keywords": ["obsidian", "research", "ingest", "classification", "automation"]
+}
