@@ -175,7 +175,7 @@ function parseInbox() {
     }
 
     // Try bare URL
-    const bareMatch = urlPart.match(/(https:\/\/\S+)/);
+    const bareMatch = urlPart.match(/(https?:\/\/\S+)/);
     if (bareMatch) {
       results.push({ url: bareMatch[1], hint, originalLine: rawLine });
       continue;
