@@ -13,8 +13,8 @@ const VAULT_PATH = "C:\\Users\\tim\\OneDrive\\Documents\\Tim's Vault";
 const REPO_PATH =
   "C:\\Users\\tim\\OneDrive\\Documents\\Projects\\obsidian-link-ingest";
 const INBOX_PATH = path.join(VAULT_PATH, "System", "Link Inbox.md");
-const STATUS_PATH = path.join(VAULT_PATH, "System", ".link-ingest-status.json");
-const LOG_PATH = path.join(VAULT_PATH, "System", ".link-ingest-log.json");
+const STATUS_PATH = path.join(VAULT_PATH, "System", "link-ingest-status.json");
+const LOG_PATH = path.join(VAULT_PATH, "System", "link-ingest-log.json");
 const PID_PATH = path.join(REPO_PATH, "watcher", "watcher.pid");
 const RESEARCH_WORKFLOW_DOCKER =
   "C:\\Users\\tim\\.claude\\plugins\\marketplaces\\fieldwork-plugins\\research-workflow\\docker";
@@ -72,7 +72,7 @@ function removeLock() {
 }
 
 // ---------------------------------------------------------------------------
-// Logging  (System/.link-ingest-log.json — last 100 entries)
+// Logging  (System/link-ingest-log.json — last 100 entries)
 // ---------------------------------------------------------------------------
 
 function log(event, data = {}) {
@@ -100,7 +100,7 @@ function log(event, data = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Status file  (System/.link-ingest-status.json)
+// Status file  (System/link-ingest-status.json)
 // ---------------------------------------------------------------------------
 
 let recentEntries = [];

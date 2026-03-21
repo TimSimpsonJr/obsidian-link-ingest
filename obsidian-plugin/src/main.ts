@@ -27,7 +27,7 @@ interface StatusFile {
 
 const VIEW_TYPE = "link-ingest-view";
 const INBOX_PATH = "System/Link Inbox.md";
-const STATUS_PATH = "System/.link-ingest-status.json";
+const STATUS_PATH = "System/link-ingest-status.json";
 const INBOX_FRONTMATTER = "---\npurpose: link-ingest inbox\n---\n";
 const WATCHER_SCRIPT = "C:\\Users\\tim\\OneDrive\\Documents\\Projects\\obsidian-link-ingest\\watcher\\watcher.js";
 const NODE_PATH = "C:\\Program Files\\nodejs\\node.exe";
