@@ -248,10 +248,14 @@ class LinkIngestView extends ItemView {
 
     let status: StatusFile | null = null;
     try {
-      const file = this.app.vault.getAbstractFileByPath(STATUS_PATH);
-      if (file instanceof TFile) {
-        const raw = await this.app.vault.read(file);
-        status = JSON.parse(raw) as StatusFile;
+      const adapter = this.app.vault.adapter;
+      if (adapter instanceof FileSystemAdapter) {
+        const fullPath = adapter.getBasePath() + "/" + STATUS_PATH;
+        const fs = require("fs");
+        if (fs.existsSync(fullPath)) {
+          const raw = fs.readFileSync(fullPath, "utf-8");
+          status = JSON.parse(raw) as StatusFile;
+        }
       }
     } catch {
       // ignore parse / read errors
