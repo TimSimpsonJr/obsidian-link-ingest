@@ -6,18 +6,28 @@ const path = require("path");
 const { spawn } = require("child_process");
 
 // ---------------------------------------------------------------------------
-// Configuration
+// Configuration (loaded from .env in repo root)
 // ---------------------------------------------------------------------------
 
-const VAULT_PATH = "C:\\Users\\tim\\OneDrive\\Documents\\Tim's Vault";
-const REPO_PATH =
-  "C:\\Users\\tim\\OneDrive\\Documents\\Projects\\obsidian-link-ingest";
-const INBOX_PATH = path.join(VAULT_PATH, "System", "Link Inbox.md");
+require("dotenv").config({ path: path.join(__dirname, "..", ".env") });
+
+const VAULT_PATH = process.env.VAULT_PATH;
+if (!VAULT_PATH) {
+  console.error("VAULT_PATH is required. Copy .env.example to .env and fill in your paths.");
+  process.exit(1);
+}
+const REPO_PATH = process.env.REPO_PATH || path.resolve(__dirname, "..");
+const INBOX_PATHS = [
+  path.join(VAULT_PATH, "+Inbox", "Link Inbox.md"),
+  path.join(VAULT_PATH, "+Inbox", "Insight Inbox.md"),
+  path.join(VAULT_PATH, "+Inbox", "Research Inbox.md"),
+];
 const STATUS_PATH = path.join(VAULT_PATH, "System", "link-ingest-status.json");
 const LOG_PATH = path.join(VAULT_PATH, "System", "link-ingest-log.json");
 const PID_PATH = path.join(REPO_PATH, "watcher", "watcher.pid");
-const RESEARCH_WORKFLOW_DOCKER =
-  "C:\\Users\\tim\\.claude\\plugins\\marketplaces\\fieldwork-plugins\\research-workflow\\docker";
+const RESEARCH_WORKFLOW_DOCKER = process.env.RESEARCH_WORKFLOW_DOCKER || "";
+const CLAUDE_PATH = process.env.CLAUDE_PATH || "claude";
+const RESEARCH_WORKFLOW_PLUGIN_DIR = process.env.RESEARCH_WORKFLOW_PLUGIN_DIR || "";
 const DEBOUNCE_MS = 500;
 
 // ---------------------------------------------------------------------------
@@ -138,18 +148,23 @@ function notify(title, message) {
 // Inbox Parsing
 // ---------------------------------------------------------------------------
 
-function parseInbox() {
-  if (!fs.existsSync(INBOX_PATH)) return [];
+function parseInboxFile(inboxPath) {
+  if (!fs.existsSync(inboxPath)) return [];
 
   let content;
   try {
-    content = fs.readFileSync(INBOX_PATH, "utf-8");
+    content = fs.readFileSync(inboxPath, "utf-8");
   } catch {
     return [];
   }
 
   // Strip YAML frontmatter
   content = content.replace(/^---[\s\S]*?---\n?/, "");
+
+  // Determine default hint from inbox file name
+  const isInsight = inboxPath.includes("Insight Inbox");
+  const isResearch = inboxPath.includes("Research Inbox");
+  const defaultHint = isInsight ? "insight" : isResearch ? "research" : "auto";
 
   const results = [];
   const lines = content.split("\n");
@@ -158,26 +173,42 @@ function parseInbox() {
     const line = rawLine.trim();
     if (!line) continue;
 
+    // Extract ::ctx: instructions (must be parsed before ::hint)
+    let context = "";
+    let remainder = line;
+    const ctxMatch = line.match(/\s+::ctx:\s*(.*)/);
+    if (ctxMatch) {
+      context = ctxMatch[1].trim();
+      remainder = line.slice(0, ctxMatch.index).trim();
+    }
+
     // Extract ::hint suffix (space before ::)
-    let hint = "auto";
-    let urlPart = line;
-    const hintMatch = line.match(/\s+::(\S+)\s*$/);
+    let hint = defaultHint;
+    let urlPart = remainder;
+    const hintMatch = remainder.match(/\s+::(\S+)\s*$/);
     if (hintMatch) {
       hint = hintMatch[1];
-      urlPart = line.slice(0, hintMatch.index).trim();
+      urlPart = remainder.slice(0, hintMatch.index).trim();
+    }
+
+    // Try file: path (screenshots)
+    const fileMatch = urlPart.match(/^file:(.+)$/);
+    if (fileMatch) {
+      results.push({ url: `file:${fileMatch[1].trim()}`, hint, context, originalLine: rawLine, inboxPath });
+      continue;
     }
 
     // Try markdown link: [title](url)
     const mdMatch = urlPart.match(/\[.*?\]\((https?:\/\/[^\s)]+)\)/);
     if (mdMatch) {
-      results.push({ url: mdMatch[1], hint, originalLine: rawLine });
+      results.push({ url: mdMatch[1], hint, context, originalLine: rawLine, inboxPath });
       continue;
     }
 
     // Try bare URL
     const bareMatch = urlPart.match(/(https?:\/\/\S+)/);
     if (bareMatch) {
-      results.push({ url: bareMatch[1], hint, originalLine: rawLine });
+      results.push({ url: bareMatch[1], hint, context, originalLine: rawLine, inboxPath });
       continue;
     }
 
@@ -188,16 +219,24 @@ function parseInbox() {
   return results;
 }
 
+function parseAllInboxes() {
+  const results = [];
+  for (const inboxPath of INBOX_PATHS) {
+    results.push(...parseInboxFile(inboxPath));
+  }
+  return results;
+}
+
 // ---------------------------------------------------------------------------
 // Line Removal
 // ---------------------------------------------------------------------------
 
-function removeLineFromInbox(originalLine) {
-  if (!fs.existsSync(INBOX_PATH)) return;
-  const content = fs.readFileSync(INBOX_PATH, "utf-8");
+function removeLineFromInbox(originalLine, inboxPath) {
+  if (!fs.existsSync(inboxPath)) return;
+  const content = fs.readFileSync(inboxPath, "utf-8");
   const lines = content.split("\n");
   const filtered = lines.filter((l) => l !== originalLine);
-  fs.writeFileSync(INBOX_PATH, filtered.join("\n"), "utf-8");
+  fs.writeFileSync(inboxPath, filtered.join("\n"), "utf-8");
 }
 
 // ---------------------------------------------------------------------------
@@ -293,29 +332,158 @@ async function ensureServices() {
 // Claude Invocation
 // ---------------------------------------------------------------------------
 
-function invokeClaudeIngest(url, hint) {
+const STAGE_LABELS = {
+  fetching: "Fetching URL",
+  dedup: "Checking duplicates",
+  classifying: "Classifying",
+  services: "Detecting services",
+  media: "Fetching media",
+  summarizing: "Summarizing",
+  "vault-classify": "Classifying into vault",
+  writing: "Writing notes",
+  wikilinks: "Scanning wikilinks",
+  threads: "Discovering threads",
+  ecosystem: "Reading ecosystem",
+  analyzing: "Analyzing with Opus",
+  opportunities: "Updating opportunities",
+  "deep-analysis": "Deep analysis",
+  "key-insights": "Extracting insights",
+  "writing-insight": "Writing insight note",
+};
+
+const STREAM_PATH = path.join(VAULT_PATH, "System", "link-ingest-stream.jsonl");
+const STREAM_MAX_LINES = 500;
+
+function invokeClaudeIngest(url, hint, context, queuePosition, queueTotal) {
   return new Promise((resolve, reject) => {
-    const prompt = `/ingest ${url} ::${hint}`;
-    const child = spawn("claude", ["-p", "--model", "sonnet", prompt], {
+    let prompt = `/ingest ${url} ::${hint}`;
+    if (context) {
+      prompt += `\n\nAdditional instructions: ${context}`;
+    }
+    const args = [
+      "-p", "--verbose", "--model", "sonnet",
+      "--output-format", "stream-json",
+      "--plugin-dir", path.join(REPO_PATH, "plugin"),
+    ];
+    if (RESEARCH_WORKFLOW_PLUGIN_DIR) {
+      args.push("--plugin-dir", RESEARCH_WORKFLOW_PLUGIN_DIR);
+    }
+    args.push(prompt);
+    const child = spawn(CLAUDE_PATH, args, {
       cwd: REPO_PATH,
-      shell: true,
       timeout: 600000,
     });
 
-    let stdout = "";
+    let fullText = "";
     let stderr = "";
+    let lineBuf = "";
+    let streamLines = [];
 
-    if (child.stdout) child.stdout.on("data", (d) => (stdout += d));
+    // Clear stream file at start
+    try { fs.writeFileSync(STREAM_PATH, "", "utf-8"); } catch {}
+
+    // Append a structured line to the stream file
+    function appendStream(entry) {
+      streamLines.push(JSON.stringify(entry));
+      if (streamLines.length > STREAM_MAX_LINES) {
+        streamLines = streamLines.slice(streamLines.length - STREAM_MAX_LINES);
+      }
+      try { fs.writeFileSync(STREAM_PATH, streamLines.join("\n") + "\n", "utf-8"); } catch {}
+    }
+
+    if (child.stdout) {
+      child.stdout.on("data", (d) => {
+        lineBuf += d.toString();
+
+        // Process complete lines (newline-delimited JSON)
+        let newlineIdx;
+        while ((newlineIdx = lineBuf.indexOf("\n")) !== -1) {
+          const line = lineBuf.slice(0, newlineIdx).trim();
+          lineBuf = lineBuf.slice(newlineIdx + 1);
+          if (!line) continue;
+
+          try {
+            const obj = JSON.parse(line);
+
+            // Extract text and thinking from assistant messages
+            if (obj.type === "assistant" && obj.message?.content) {
+              for (const block of obj.message.content) {
+                if (block.type === "text" && block.text) {
+                  fullText += block.text;
+                  appendStream({ t: "text", v: block.text });
+
+                  // Check for stage markers in the text
+                  const stageMatch = block.text.match(/\[STAGE:(\S+)\]/);
+                  if (stageMatch) {
+                    const stageId = stageMatch[1];
+                    const stageLabel = STAGE_LABELS[stageId] || stageId;
+                    log("stage", { url, stage: stageId });
+                    writeStatus("processing", {
+                      current_url: url,
+                      current_stage: stageLabel,
+                      queue_position: queuePosition,
+                      queue_total: queueTotal,
+                      started_at: new Date().toISOString(),
+                    });
+                  }
+                }
+                if (block.type === "thinking" && block.thinking) {
+                  appendStream({ t: "think", v: block.thinking });
+                }
+                if (block.type === "tool_use") {
+                  const inp = block.input || {};
+                  // Build a full detail string from input
+                  const full = JSON.stringify(inp, null, 2);
+                  appendStream({ t: "tool", name: block.name, detail: full });
+                }
+              }
+            }
+
+            // Capture tool results
+            if (obj.type === "user" && obj.message?.content) {
+              for (const block of obj.message.content) {
+                if (block.type === "tool_result") {
+                  const res = obj.tool_use_result;
+                  let summary = "";
+                  if (res?.file) {
+                    summary = `${res.file.filePath} (${res.file.totalLines || "?"} lines)`;
+                  } else if (typeof block.content === "string") {
+                    summary = block.content.slice(0, 200).replace(/\n/g, " ");
+                  }
+                  appendStream({ t: "result", v: summary });
+                }
+              }
+            }
+
+            // Also capture final result text
+            if (obj.type === "result" && obj.result) {
+              if (!fullText) fullText = obj.result;
+            }
+          } catch {
+            // Non-JSON line — ignore
+          }
+        }
+      });
+    }
     if (child.stderr) child.stderr.on("data", (d) => (stderr += d));
 
     child.on("error", (err) => reject(err));
     child.on("close", (code) => {
+      // Log the full output for debugging
+      log("claude_output", {
+        url,
+        code,
+        text_length: fullText.length,
+        text_preview: fullText.slice(0, 2000),
+        stderr_preview: stderr.slice(0, 500),
+        remaining_buf: lineBuf.slice(0, 500),
+      });
       if (code === 0) {
-        resolve({ stdout, stderr });
+        resolve({ stdout: fullText, stderr });
       } else {
         reject(
           new Error(
-            `claude exited with code ${code}\nstdout: ${stdout}\nstderr: ${stderr}`
+            `claude exited with code ${code}\nstdout: ${fullText}\nstderr: ${stderr}`
           )
         );
       }
@@ -328,79 +496,88 @@ function invokeClaudeIngest(url, hint) {
 // ---------------------------------------------------------------------------
 
 let processing = false;
-let pendingCheck = false;
+let queue = [];
 
 async function processQueue() {
-  if (processing) {
-    pendingCheck = true;
+  if (processing) return;
+
+  // Absorb all current inbox entries into the queue (dedup by URL)
+  const queuedUrls = new Set(queue.map((e) => e.url));
+  const entries = parseAllInboxes();
+  for (const entry of entries) {
+    if (!queuedUrls.has(entry.url)) {
+      queue.push(entry);
+      queuedUrls.add(entry.url);
+    }
+  }
+
+  if (queue.length === 0) {
+    writeStatus("idle");
     return;
   }
+
   processing = true;
-  pendingCheck = false;
+  log("queue_start", { count: queue.length });
 
-  try {
-    const entries = parseInbox();
-    if (entries.length === 0) {
-      writeStatus("idle");
-      processing = false;
-      return;
-    }
-
-    log("queue_start", { count: entries.length });
-
-    for (const entry of entries) {
-      const { url, hint, originalLine } = entry;
-      log("processing", { url, hint });
-      writeStatus("processing", {
-        current_url: url,
-        started_at: new Date().toISOString(),
-      });
-
-      try {
-        // Ensure services for research hints
-        if (hint === "research") {
-          await ensureServices();
-        }
-
-        const result = await invokeClaudeIngest(url, hint);
-
-        // Try to extract classification from stdout
-        let classification = null;
-        let note = null;
-        try {
-          const parsed = JSON.parse(result.stdout);
-          classification = parsed.classification || null;
-          note = parsed.note || null;
-        } catch {
-          // stdout wasn't JSON — that's fine
-        }
-
-        removeLineFromInbox(originalLine);
-        addRecentEntry({ url, result: "success", classification, note });
-        writeStatus("processing");
-        notify("Link Ingested", `${url}`);
-        log("success", { url, classification });
-      } catch (err) {
-        addRecentEntry({ url, result: "failed", error: err.message });
-        notify("Ingest Failed", `${url}: ${err.message}`);
-        log("error", { url, error: err.message });
-        // Remove the line even on failure to avoid infinite retry loops
-        removeLineFromInbox(originalLine);
+  while (queue.length > 0) {
+    // Re-check inboxes for newly added links each iteration
+    const freshEntries = parseAllInboxes();
+    const freshUrls = new Set(queue.map((e) => e.url));
+    for (const entry of freshEntries) {
+      if (!freshUrls.has(entry.url)) {
+        queue.push(entry);
+        freshUrls.add(entry.url);
+        log("queue_added", { url: entry.url, new_total: queue.length });
       }
     }
 
-    writeStatus("idle");
-  } catch (err) {
-    log("queue_error", { error: err.message });
-    writeStatus("idle");
-  } finally {
-    processing = false;
+    const total = queue.length;
+    const entry = queue[0];
+    const { url, hint, context, originalLine, inboxPath } = entry;
+    log("processing", { url, hint, context: context || undefined, position: 1, total });
+    writeStatus("processing", {
+      current_url: url,
+      current_stage: "Starting",
+      queue_position: 1,
+      queue_total: total,
+      started_at: new Date().toISOString(),
+    });
+
+    try {
+      if (hint === "research") {
+        await ensureServices();
+      }
+
+      const result = await invokeClaudeIngest(url, hint, context, 1, total);
+
+      let classification = null;
+      let note = null;
+      try {
+        const parsed = JSON.parse(result.stdout);
+        classification = parsed.classification || null;
+        note = parsed.note || null;
+      } catch {
+        // stdout wasn't JSON — that's fine
+      }
+
+      // Only remove from inbox on success
+      removeLineFromInbox(originalLine, inboxPath);
+      addRecentEntry({ url, result: "success", classification, note });
+      notify("Link Ingested", `${url}`);
+      log("success", { url, classification });
+    } catch (err) {
+      addRecentEntry({ url, result: "failed", error: err.message });
+      notify("Ingest Failed", `${url}: ${err.message}`);
+      log("error", { url, error: err.message });
+      // Don't remove from inbox on failure — leave it for retry
+    }
+
+    // Remove from queue regardless (avoid infinite loop on persistent failures)
+    queue.shift();
   }
 
-  // If a change came in while we were processing, run again
-  if (pendingCheck) {
-    processQueue();
-  }
+  writeStatus("idle");
+  processing = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -408,11 +585,12 @@ async function processQueue() {
 // ---------------------------------------------------------------------------
 
 function startWatcher() {
-  const systemDir = path.join(VAULT_PATH, "System");
+  const inboxDir = path.join(VAULT_PATH, "+Inbox");
+  const INBOX_FILENAMES = ["Link Inbox.md", "Insight Inbox.md", "Research Inbox.md"];
 
-  // Ensure System/ directory exists
-  if (!fs.existsSync(systemDir)) {
-    fs.mkdirSync(systemDir, { recursive: true });
+  // Ensure +Inbox/ directory exists
+  if (!fs.existsSync(inboxDir)) {
+    fs.mkdirSync(inboxDir, { recursive: true });
   }
 
   // Process any pending links on startup
@@ -428,23 +606,23 @@ function startWatcher() {
     }, DEBOUNCE_MS);
   }
 
-  if (fs.existsSync(INBOX_PATH)) {
-    // Watch the file directly
-    log("watch_start", { target: INBOX_PATH });
-    fs.watch(INBOX_PATH, (eventType) => {
-      if (eventType === "change") {
-        onFileChange();
-      }
-    });
-  } else {
-    // Watch the parent directory until the file appears
-    log("watch_start", { target: systemDir, mode: "directory" });
-    fs.watch(systemDir, (eventType, filename) => {
-      if (filename === "Link Inbox.md") {
-        onFileChange();
-      }
-    });
+  // Watch each existing inbox file directly
+  for (const inboxPath of INBOX_PATHS) {
+    if (fs.existsSync(inboxPath)) {
+      log("watch_start", { target: inboxPath });
+      fs.watch(inboxPath, (eventType) => {
+        if (eventType === "change") onFileChange();
+      });
+    }
   }
+
+  // Also watch the directory for newly created inbox files
+  log("watch_start", { target: inboxDir, mode: "directory" });
+  fs.watch(inboxDir, (eventType, filename) => {
+    if (INBOX_FILENAMES.includes(filename)) {
+      onFileChange();
+    }
+  });
 
   log("watcher_ready", {});
   console.log("Link Ingest watcher is running. Press Ctrl+C to stop.");
