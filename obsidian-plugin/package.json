@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "node esbuild.config.mjs production",
-    "deploy": "node esbuild.config.mjs production && node -e \"const fs=require('fs'); const dest='C:/Users/tim/OneDrive/Documents/Tim\\'s Vault/.obsidian/plugins/obsidian-link-ingest'; fs.mkdirSync(dest,{recursive:true}); for(const f of ['main.js','manifest.json','styles.css']) fs.copyFileSync(f,dest+'/'+f);\""
+    "deploy": "node esbuild.config.mjs production && node -e \"const fs=require('fs'); if(!process.env.VAULT_PATH){console.error('Set VAULT_PATH env var');process.exit(1);} const dest=process.env.VAULT_PATH+'/.obsidian/plugins/obsidian-link-ingest'; fs.mkdirSync(dest,{recursive:true}); for(const f of ['main.js','manifest.json','styles.css']) fs.copyFileSync(f,dest+'/'+f);\""
   },
   "devDependencies": {
     "obsidian": "latest",

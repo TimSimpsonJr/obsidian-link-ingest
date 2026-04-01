@@ -4,3 +4,7 @@ obsidian-plugin/main.js.map
 watcher/node_modules/
 obsidian-plugin/node_modules/
 *.pid
+.env
+!.env.example
+.claude/settings.json
+docs/obsidian-plugin-development.md
