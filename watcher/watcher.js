@@ -284,6 +284,9 @@ async function ensureOllama() {
     detached: true,
     stdio: "ignore",
   });
+  child.on("error", (err) => {
+    log("service_error", { service: "ollama", error: err.message });
+  });
   child.unref();
   await sleep(3000);
 }
@@ -500,6 +503,7 @@ let queue = [];
 
 async function processQueue() {
   if (processing) return;
+  processing = true;
 
   // Absorb all current inbox entries into the queue (dedup by URL)
   const queuedUrls = new Set(queue.map((e) => e.url));
@@ -513,10 +517,9 @@ async function processQueue() {
 
   if (queue.length === 0) {
     writeStatus("idle");
+    processing = false;
     return;
   }
-
-  processing = true;
   log("queue_start", { count: queue.length });
 
   while (queue.length > 0) {
@@ -549,22 +552,32 @@ async function processQueue() {
       }
 
       const result = await invokeClaudeIngest(url, hint, context, 1, total);
+      const text = result.stdout;
 
-      let classification = null;
-      let note = null;
-      try {
-        const parsed = JSON.parse(result.stdout);
-        classification = parsed.classification || null;
-        note = parsed.note || null;
-      } catch {
-        // stdout wasn't JSON — that's fine
+      const completeMatch = text.match(/INGEST_COMPLETE:\s*(\S+)\s*\|\s*(.+)/);
+      const skipMatch = text.match(/INGEST_SKIP:\s*(.+)/);
+      const errorMatch = text.match(/INGEST_ERROR:\s*(.+)/);
+
+      if (completeMatch) {
+        const classification = completeMatch[1].trim();
+        const note = completeMatch[2].trim();
+        removeLineFromInbox(originalLine, inboxPath);
+        addRecentEntry({ url, result: "success", classification, note });
+        notify("Link Ingested", `${url}`);
+        log("success", { url, classification, note });
+      } else if (skipMatch) {
+        removeLineFromInbox(originalLine, inboxPath);
+        addRecentEntry({ url, result: "skipped", reason: skipMatch[1].trim() });
+        log("skipped", { url, reason: skipMatch[1].trim() });
+      } else {
+        const errorMsg = errorMatch
+          ? errorMatch[1].trim()
+          : "No INGEST_COMPLETE marker in output";
+        addRecentEntry({ url, result: "failed", error: errorMsg });
+        notify("Ingest Failed", `${url}: ${errorMsg}`);
+        log("error", { url, error: errorMsg });
+        // Don't remove from inbox on failure — leave it for retry
       }
-
-      // Only remove from inbox on success
-      removeLineFromInbox(originalLine, inboxPath);
-      addRecentEntry({ url, result: "success", classification, note });
-      notify("Link Ingested", `${url}`);
-      log("success", { url, classification });
     } catch (err) {
       addRecentEntry({ url, result: "failed", error: err.message });
       notify("Ingest Failed", `${url}: ${err.message}`);
@@ -656,6 +669,14 @@ function main() {
     console.error("Uncaught exception:", err);
     cleanup();
     process.exit(1);
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    const stack = reason instanceof Error ? reason.stack : undefined;
+    log("unhandled_rejection", { error: message, stack });
+    console.error("Unhandled promise rejection:", reason);
+    // Don't exit — log and continue so the watcher stays alive
   });
 
   log("start", { pid: process.pid });
