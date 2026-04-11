@@ -29,6 +29,7 @@ const RESEARCH_WORKFLOW_DOCKER = process.env.RESEARCH_WORKFLOW_DOCKER || "";
 const CLAUDE_PATH = process.env.CLAUDE_PATH || "claude";
 const RESEARCH_WORKFLOW_PLUGIN_DIR = process.env.RESEARCH_WORKFLOW_PLUGIN_DIR || "";
 const DEBOUNCE_MS = 500;
+const INACTIVITY_TIMEOUT_MS = parseInt(process.env.INACTIVITY_TIMEOUT_MS, 10) || 180000; // 3 minutes
 
 // ---------------------------------------------------------------------------
 // Optional dependency: node-notifier
@@ -374,13 +375,26 @@ function invokeClaudeIngest(url, hint, context, queuePosition, queueTotal) {
     args.push(prompt);
     const child = spawn(CLAUDE_PATH, args, {
       cwd: REPO_PATH,
-      timeout: 600000,
     });
 
     let fullText = "";
     let stderr = "";
     let lineBuf = "";
     let streamLines = [];
+
+    // Inactivity timeout — kills process only when no output for INACTIVITY_TIMEOUT_MS
+    let inactivityTimer = setTimeout(() => {
+      log("inactivity_timeout", { url, elapsed_ms: INACTIVITY_TIMEOUT_MS });
+      child.kill();
+    }, INACTIVITY_TIMEOUT_MS);
+
+    function resetInactivityTimer() {
+      clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        log("inactivity_timeout", { url, elapsed_ms: INACTIVITY_TIMEOUT_MS });
+        child.kill();
+      }, INACTIVITY_TIMEOUT_MS);
+    }
 
     // Clear stream file at start
     try { fs.writeFileSync(STREAM_PATH, "", "utf-8"); } catch {}
@@ -396,6 +410,7 @@ function invokeClaudeIngest(url, hint, context, queuePosition, queueTotal) {
 
     if (child.stdout) {
       child.stdout.on("data", (d) => {
+        resetInactivityTimer();
         lineBuf += d.toString();
 
         // Process complete lines (newline-delimited JSON)
@@ -468,10 +483,17 @@ function invokeClaudeIngest(url, hint, context, queuePosition, queueTotal) {
         }
       });
     }
-    if (child.stderr) child.stderr.on("data", (d) => (stderr += d));
+    if (child.stderr) child.stderr.on("data", (d) => {
+      resetInactivityTimer();
+      stderr += d;
+    });
 
-    child.on("error", (err) => reject(err));
+    child.on("error", (err) => {
+      clearTimeout(inactivityTimer);
+      reject(err);
+    });
     child.on("close", (code) => {
+      clearTimeout(inactivityTimer);
       // Log the full output for debugging
       log("claude_output", {
         url,

@@ -161,7 +161,9 @@ class LinkIngestView extends ItemView {
 
     const classification = this.selectEl.value;
     const vault = this.app.vault;
-    const inboxPath = classification === "insight" ? INBOX_PATHS.insight : INBOX_PATHS.default;
+    const inboxPath = classification === "insight" ? INBOX_PATHS.insight
+      : classification === "research" ? INBOX_PATHS.research
+      : INBOX_PATHS.default;
     let inboxFile = vault.getAbstractFileByPath(inboxPath);
     let existingContent = "";
 
@@ -200,7 +202,9 @@ class LinkIngestView extends ItemView {
       await vault.append(inboxFile, "\n" + linesToAppend.join("\n") + "\n");
     }
 
-    const inboxName = classification === "insight" ? "Insight Inbox" : "Link Inbox";
+    const inboxName = classification === "insight" ? "Insight Inbox"
+      : classification === "research" ? "Research Inbox"
+      : "Link Inbox";
     new Notice(`${linesToAppend.length} URL(s) added to ${inboxName}.`);
     this.textareaEl.value = "";
     this.instructionsEl.value = "";
