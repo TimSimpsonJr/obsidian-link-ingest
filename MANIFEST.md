@@ -27,6 +27,7 @@ obsidian-link-ingest/
     skills/ingest/SKILL.md            # /ingest orchestrator skill (Sonnet)
     agents/classifier.md              # Research vs claude-setup classifier (Haiku)
     scripts/detect_services.py        # Ollama + SearXNG availability check
+    scripts/apply_wikilink_edits.py   # Deterministic applier for wikilink-scanner edit JSON
 ```
 
 ## Key Relationships
@@ -37,3 +38,4 @@ obsidian-link-ingest/
 - `plugin/skills/ingest/SKILL.md` calls research-workflow agents and scripts from the external research-workflow plugin
 - `plugin/agents/classifier.md` is dispatched by the ingest skill for auto-classification
 - `plugin/scripts/detect_services.py` is called by the ingest skill before the research path
+- `plugin/scripts/apply_wikilink_edits.py` runs after the wikilink-scanner agent to apply edits without LLM-driven Edit tool calls (bypasses the 30k input tokens/minute rate limit that previously crashed the wikilinks stage)

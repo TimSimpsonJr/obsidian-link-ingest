@@ -47,6 +47,27 @@ PLUGIN_SCRIPTS = <this plugin's scripts directory>
 
 To find `PLUGIN_SCRIPTS`, look for the `detect_services.py` file relative to this skill file: `../../scripts/detect_services.py`.
 
+## Python Command Protocol
+
+**All Python invocations in this skill follow these rules. Deviations cause retry cascades that blow out the rate limit — the pipeline has already been bitten by each of these.**
+
+1. **Use bash heredoc, not `python -c`.** Wrap scripts with `<< 'PYEOF' ... PYEOF`. A quoted heredoc disables shell variable expansion and removes the need to escape quotes inside Python code. Template:
+   ```bash
+   "PYTHON" << 'PYEOF'
+   import sys
+   sys.stdout.reconfigure(encoding='utf-8')
+   # ... your code ...
+   PYEOF
+   ```
+
+2. **Forward slashes in paths.** Windows Python accepts `C:/Users/tim/...`. Never paste `C:\Users\tim\...` into string literals — `\U`, `\t`, `\n` get interpreted as Python string escapes.
+
+3. **UTF-8 stdout.** Every script starts with `sys.stdout.reconfigure(encoding='utf-8')` before any `print()`. Windows Python defaults to cp1252 and crashes on unicode characters present in vault notes (em dashes, smart quotes, non-ASCII names).
+
+4. **`pathlib.Path`, not `str`.** All `vault_index` and `fetch_media` functions that take a vault/assets directory require a `Path` object. Wrap paths with `Path(...)`.
+
+5. **Correct signatures.** The function signatures used in this skill are verified against the actual scripts. Do not guess argument orders — use the exact calls shown below.
+
 ## Input Types
 
 The URL field can be either:
@@ -63,16 +84,27 @@ Output: `[STAGE:fetching] Fetching URL`
 
 **Skip this stage if input is a `file:` path.** Use the Read tool to view the file instead.
 
-Fetch the article using research-workflow's `fetch_and_clean.py`:
+Fetch the article using research-workflow's `fetch_and_clean.py`. **Signature:** `fetch_url(url, jina_api_key=None) -> (content, title, method)`. Raises `ValueError` on SSRF / blocked URLs and `RuntimeError` if both Jina and Wayback fail.
 
 ```bash
-"PYTHON" -c "
+"PYTHON" << 'PYEOF'
 import sys, json
-sys.path.insert(0, 'SCRIPTS')
+from pathlib import Path
+sys.stdout.reconfigure(encoding='utf-8')
+sys.path.insert(0, r'SCRIPTS')
+
 from fetch_and_clean import fetch_url
-content, title, method = fetch_url('URL')
+content, title, method = fetch_url(r'URL')
+
+# Save full content to a temp file so later stages can reference it without
+# re-serializing through the shell (avoids triple-quote collision and reduces
+# the amount of data the model has to pipe through subsequent tool calls).
+state_dir = Path(r'VAULT') / '.research-workflow' / 'state'
+state_dir.mkdir(parents=True, exist_ok=True)
+(state_dir / 'current_article.md').write_text(content, encoding='utf-8')
+
 print(json.dumps({'content': content, 'title': title, 'method': method}))
-"
+PYEOF
 ```
 
 If this fails (404, timeout, paywall), output an error message and stop:
@@ -88,20 +120,39 @@ Output: `[STAGE:dedup] Checking for duplicates`
 
 **Skip this stage if input is a `file:` path** — screenshots are always unique.
 
-Query the vault index for existing notes with this source URL:
+Check for existing notes that reference this URL. **Do NOT use `vault_index.search()` here** — it passes the query to SQLite FTS5 MATCH, which cannot parse URLs (colons and slashes are FTS5 operators). Also, `vault_index` strips YAML frontmatter before indexing, so the `source:` field isn't in the body column. The correct approach is a direct file scan:
 
 ```bash
-"PYTHON" -c "
+"PYTHON" << 'PYEOF'
 import sys, json
-sys.path.insert(0, 'SCRIPTS')
-from vault_index import update_index, search
-update_index('VAULT')
-results = search('VAULT', 'URL', limit=5)
-print(json.dumps(results))
-"
+from pathlib import Path
+sys.stdout.reconfigure(encoding='utf-8')
+
+vault = Path(r'VAULT')
+url = r'URL'
+matches = []
+
+for md in vault.rglob('*.md'):
+    parts = md.relative_to(vault).parts
+    if any(p.startswith('.') for p in parts):
+        continue  # skip .obsidian, .research-workflow, etc.
+    try:
+        text = md.read_text(encoding='utf-8')
+    except Exception:
+        continue
+    if url in text:
+        matches.append({
+            'path': str(md.relative_to(vault)).replace('\\', '/'),
+            'title': md.stem,
+        })
+        if len(matches) >= 5:
+            break
+
+print(json.dumps(matches))
+PYEOF
 ```
 
-If any result has a `source` frontmatter field matching the URL, output:
+If any match is returned, the URL is already processed. Output:
 ```
 INGEST_SKIP: Already processed <url> — existing note at <path>
 ```
@@ -154,18 +205,40 @@ Parse the JSON output. Log the tier. If tier is `base`, note that summarization 
 
 Output: `[STAGE:media] Fetching media`
 
-Download embedded images and PDFs from the article content:
+Extract and download embedded images/PDFs from the article content. **Signatures:**
+- `extract_media_refs(content) -> list[{'url': str, 'type': str}]` (takes ONE argument, not two — never raises)
+- `download_media_file(url, assets_dir, topic_slug, run_id, max_size_bytes=10485760) -> dict | None`
+
+Stage 0 already wrote the full article to `VAULT/.research-workflow/state/current_article.md`. Read it from there rather than piping large content through the shell:
 
 ```bash
-"PYTHON" -c "
-import sys, json
-sys.path.insert(0, 'SCRIPTS')
+"PYTHON" << 'PYEOF'
+import sys, json, uuid
+from pathlib import Path
+sys.stdout.reconfigure(encoding='utf-8')
+sys.path.insert(0, r'SCRIPTS')
+
 from fetch_media import extract_media_refs, download_media_file
-# Process media references from the article content
-"
+
+vault = Path(r'VAULT')
+content = (vault / '.research-workflow' / 'state' / 'current_article.md').read_text(encoding='utf-8')
+refs = extract_media_refs(content)
+
+assets_dir = vault / 'assets'
+run_id = uuid.uuid4().hex[:8]
+topic_slug = 'TOPIC_SLUG'  # slugified article title, e.g. 'long-term-memory-llms'
+
+downloaded = []
+for ref in refs:
+    result = download_media_file(ref['url'], assets_dir, topic_slug, run_id)
+    if result:
+        downloaded.append(result)
+
+print(json.dumps({'refs': refs, 'downloaded': downloaded}))
+PYEOF
 ```
 
-Save media to `VAULT/assets/` using the standard research-workflow pattern.
+If the article has no media (e.g., an X post without images), skip this stage and output `No media to fetch.`
 
 ### R3: Summarize
 
@@ -175,14 +248,25 @@ Create a ~500 token summary of the article.
 
 **If Ollama available (mid/full tier):**
 
+**Signature:** `summarize_article(content, title, url, model, ollama_url="http://localhost:11434") -> dict | None`. Argument order is `content, title, url, model` — do NOT swap. Returns `None` on failure (never raises). Use the largest Ollama model available from detect_services output (prefer `qwen2.5:14b` if present, else `qwen2.5:7b`).
+
+The article content is already at `VAULT/.research-workflow/state/current_article.md` from Stage 0:
+
 ```bash
-"PYTHON" -c "
+"PYTHON" << 'PYEOF'
 import sys, json
-sys.path.insert(0, 'SCRIPTS')
+from pathlib import Path
+sys.stdout.reconfigure(encoding='utf-8')
+sys.path.insert(0, r'SCRIPTS')
+
 from summarize import summarize_article
-result = summarize_article('TITLE', 'CONTENT_EXCERPT')
+
+vault = Path(r'VAULT')
+content = (vault / '.research-workflow' / 'state' / 'current_article.md').read_text(encoding='utf-8')
+
+result = summarize_article(content, r'TITLE', r'URL', 'MODEL')
 print(json.dumps(result))
-"
+PYEOF
 ```
 
 **If Ollama unavailable (base tier):**
@@ -225,7 +309,19 @@ Dispatch the `wikilink-scanner` agent (from research-workflow plugin) with:
 - The vault path: `VAULT`
 - The scripts path: `SCRIPTS`
 
-Apply the returned edit operations to insert wikilinks in both the new note and existing notes.
+The agent returns a single JSON object with an `edits` array.
+
+**Do NOT apply the edits via Edit tool calls.** Each Edit invocation pulls target-file contents into the main Sonnet context, and applying multiple edits in rapid succession is the exact pattern that has been hitting the 30,000 input tokens / minute rate limit at the tail of the pipeline. Instead, hand the edits off to a deterministic Python applier — it does find/replace in pure string operations with no LLM in the loop:
+
+1. Save the agent's JSON response verbatim to `VAULT/.research-workflow/state/wikilink_edits.json` using the Write tool. The Write input is small (just the JSON the agent produced) and no file contents get pulled back.
+
+2. Run the applier:
+
+```bash
+"PYTHON" "PLUGIN_SCRIPTS/apply_wikilink_edits.py" --vault "VAULT" --edits "VAULT/.research-workflow/state/wikilink_edits.json"
+```
+
+The script prints a summary JSON (`{applied: [...], failed: [...], stats: {...}}`). Log the stats line only — do not echo the full summary into the conversation, the applied/failed arrays can be verified later from the vault itself.
 
 ### R7: Thread Discovery
 
